@@ -1,0 +1,716 @@
+---
+title: "PEC 2 - Código"
+author: "Álvaro Hidalgo Castillo"
+date: "2026-12-08"
+output: pdf_document
+bibliography: references.bib
+---
+
+**1:**
+
+```{r}
+library(GEOquery)
+
+# Descargamos:
+gse <- getGEO("GSE161731", GSEMatrix = TRUE)
+
+# Extraemos la tabla de metadatos clínicos:
+datos_raw <- pData(gse[[1]])
+
+# Descargamos los archivos adjuntos:
+supp_files <- getGEOSuppFiles("GSE161731", makeDirectory = TRUE)
+rownames(supp_files)
+datos_raw$data_processing[1]
+```
+
+Se muestran los archivos descargados.
+
+```{r}
+# Leemos la matriz de conteos brutos:
+counts_raw <- read.csv("GSE161731/GSE161731_counts.csv.gz", row.names = 1, check.names = FALSE)
+
+# Leemos  las tablas clave :
+counts_key <- read.csv("GSE161731/GSE161731_counts_key.csv.gz")
+key <- read.csv("GSE161731/GSE161731_key.csv.gz")
+
+# Inspeccionamos:
+dim(counts_raw)
+counts_raw[1:5, 1:5]
+
+head(counts_key)
+head(key)
+```
+
+En counts_raw:
+
+- Las filas son indicadores Ensembl.
+- Las columnas identificadores de las muestras de ARN.
+
+En counts_key:
+
+- La columna rna_id coincide con las columnas de counts_raw.
+- El resto son los metadatos de cada muestra (*subject_id, age, gender, race, cohort, time_since_onset, hospitalized, batch*).
+
+```{r}
+# Comprobamos dimensiones:
+dim(counts_raw)
+dim(counts_key)
+dim(key)
+dim(datos_raw)
+
+# Comprobamos orden:
+identical(colnames(counts_raw), counts_key$rna_id)
+
+# comprobamos que sean iguales:
+identical(counts_key, key)
+
+# Comprobamos relación con datos_raw:
+head(datos_raw[, c("title", "geo_accession", "characteristics_ch1", "characteristics_ch1.1")])
+```
+
+Puesto que el control no ha salido correcto, comprobamos que ha salido mal:
+
+```{r}
+# ¿Que columnas difieren?:
+setdiff(colnames(counts_raw), counts_key$rna_id)
+
+# ¿Están todas las 198 muestras de counts_key dentro de counts_raw?=:
+all(counts_key$rna_id %in% colnames(counts_raw))
+
+```
+
+```{r}
+# BiocManager::install("EnsDb.Hsapiens.v86")
+
+library(EnsDb.Hsapiens.v86)
+library(SummarizedExperiment)
+
+# Extraemos todos los genes de la base de datos de Ensembl:
+genes_ensdb <- genes(EnsDb.Hsapiens.v86)
+
+# Inspeccionamos el objeto GRanges:
+genes_ensdb
+```
+
+Tenemos 6 metadatos de 63.970 genes.
+
+```{r}
+# Alineamos muestras:
+counts_clean <- counts_raw[, counts_key$rna_id]
+rownames(counts_key) <- counts_key$rna_id
+
+# Comprobación:
+identical(colnames(counts_clean), rownames(counts_key))
+
+# Alineamos:
+common_genes <- intersect(rownames(counts_clean), names(genes_ensdb))
+length(common_genes) # Cuántos genes coinciden
+
+# Filtramos y ordenamos ambos por los genes comunes:
+counts_final <- as.matrix(counts_clean[common_genes, ])
+row_ranges_final <- genes_ensdb[common_genes]
+
+# Comprobación:
+identical(rownames(counts_final), names(row_ranges_final))
+
+# Construimos el SE:
+se <- SummarizedExperiment(
+  assays = list(counts = counts_final),
+  rowRanges = row_ranges_final,
+  colData = DataFrame(counts_key)
+)
+
+# Inspeccionamos el objeto final creado
+se
+```
+
+Para la construcción del objeto SummarizedExperiment y la asignación de coordenadas genómicas, se empleó el paquete de anotación EnsDb.Hsapiens.v86 de Bioconductor.
+
+Se escoge este paquete porque mantiene la coherencia con el genoma de referencia GRCh38 que utilizan los autores originales durante el alineamiento con STAR, por otro lado los identificadores Ensenmbl nos permiten una correspondencia directa sin perdida de información.
+
+**2:**
+
+```{r}
+# Extraemos los metadatos a un data.frame normal para inspeccionarlos:
+meta <- as.data.frame(colData(se))
+
+# Inspeccionamos:
+table(meta$cohort, useNA = "ifany")
+
+# Revisamos la estructura y valores únicos de las variables clínicas:
+str(meta)
+unique(meta$gender)
+unique(meta$race)
+unique(meta$hospitalized)
+unique(meta$batch)
+sort(unique(meta$age))
+sort(unique(meta$time_since_onset))
+```
+
+- Tenemos 5 grupos de los cuales nos interesan 3 (COVID-19[77], Bacterial[24] y Healthy[19]).
+- En la variable age observamos "\>89", si queremos usar la edad como variable numérica se tendrá que transformar.
+- Vemos algunos "NA's".
+- Batch aparece como entero pero es una categoría (Lote 1 o Lote 2).
+- cohort, gender, race, hospitalized y time_since_onset son categorias también.
+
+```{r}
+# Hacemos una copia:
+meta_clean <- meta
+
+# Limpiamos age: sustituimos ">89" por "90" y convertimos a numérico:
+meta_clean$age[meta_clean$age == ">89"] <- "90"
+meta_clean$age <- as.numeric(meta_clean$age)
+
+# Renombramos "COVID-19" a "COVID19":
+meta_clean$cohort[meta_clean$cohort == "COVID-19"] <- "COVID19"
+
+# Convertimos variables categóricas a factor:
+meta_clean$cohort <- factor(meta_clean$cohort)
+meta_clean$gender <- factor(meta_clean$gender)
+meta_clean$race <- factor(meta_clean$race)
+meta_clean$batch <- factor(meta_clean$batch)
+meta_clean$hospitalized <- factor(meta_clean$hospitalized)
+meta_clean$time_since_onset <- factor(meta_clean$time_since_onset)
+
+# Filtramos las tres cohortes de interés: COVID19, Bacterial y healthy:
+meta_3cohort <- subset(meta_clean, cohort %in% c("COVID19", "Bacterial", "healthy"))
+meta_3cohort$cohort <- droplevels(meta_3cohort$cohort) # Eliminamos niveles vacíos
+
+# Comprobamos cuántas muestras quedan por cohorte y cuántos pacientes únicos hay:
+table(meta_3cohort$cohort)
+length(unique(meta_3cohort$subject_id))
+
+# Inspeccionamos qué individuos tienen medidas repetidas:
+rep_subjects <- names(which(table(meta_3cohort$subject_id) > 1))
+length(rep_subjects) 
+
+# Vemos todas las filas de esos pacientes repetidos ordenadas por paciente:
+meta_rep <- meta_3cohort[meta_3cohort$subject_id %in% rep_subjects, ]
+meta_rep <- meta_rep[order(meta_rep$subject_id, meta_rep$time_since_onset), ]
+meta_rep
+```
+
+De las 120 muestras totales hay 89 muestras únicas, tenemos 14 muestras con medidas repetidas del grupo COVID19 (fue seguida longitudinalmente).
+
+Queremos comparar la respuesta transcriptómica aguda frente a controles y infecciones bacterianas, por esta razón se seleccionará la muestra más temprana posible (early \> middle \> late) para cada paciente con COVID19. Si hay dos muestras marcadas como early como se ve en la primera muestras "0B943B", tomaremos la primera muestra según orden alfanumérico de rna_id.
+
+```{r}
+# Definimos el orden cronológico:
+meta_3cohort$time_since_onset <- factor(
+  meta_3cohort$time_since_onset,
+  levels = c("early", "middle", "late")
+)
+
+# Ordenamos por subject_id, luego por fase cronológica (early -> middle -> late) y rna_id para desempatar:
+meta_ordered <- meta_3cohort[order(meta_3cohort$subject_id, 
+                                   meta_3cohort$time_since_onset, 
+                                   meta_3cohort$rna_id), ]
+
+# Nos quedamos con las 89 muestras:
+meta_unique <- meta_ordered[!duplicated(meta_ordered$subject_id), ]
+
+# Comprobamos cómo quedan las 3 cohortes tras eliminar medidas repetidas
+dim(meta_unique)
+table(meta_unique$cohort)
+
+# Generamos la semilla y muestreamos 75 individuos aleatorios:
+myseed <- sum(utf8ToInt("alvarohidalgocastillo")) 
+set.seed(myseed)
+
+# Seleccionamos 75 filas al azar de los 89 individuos únicos
+idx_75 <- sample(seq_len(nrow(meta_unique)), size = 75, replace = FALSE)
+meta_75 <- meta_unique[idx_75, ]
+
+# Comprobamos la distribución de las 75 muestras:
+table(meta_75$cohort)
+summary(meta_75)
+
+# Actualizamos nuestro objeto SummarizedExperiment (se_75) con estas 75 muestras:
+se_75 <- se[, meta_75$rna_id]
+colData(se_75) <- DataFrame(meta_75)
+
+# Verificamos el objeto:
+se_75
+```
+
+**3:**
+
+```{r}
+library(DESeq2)
+
+# PREPROCESADO: 
+# Filtrado de genes con baja expresión:
+# Conservamos genes con >= 10 conteos en al menos 18 muestras (tamaño del grupo más pequeño: healthy)
+min_samples <- min(table(colData(se_75)$cohort))
+keep <- rowSums(assay(se_75, "counts") >= 10) >= min_samples
+se_75_filt <- se_75[keep, ]
+
+# Comprobamos cuántos genes había antes y cuántos quedan:
+nrow(se_75)
+nrow(se_75_filt)
+
+# NORMALIZACIÓN Y TRANSFORMACIÓN: 
+# Creamos un objeto temporal solo para calcular factores de tamaño y aplicar VST (blind = TRUE):
+dds_temp <- DESeqDataSet(se_75_filt, design = ~ 1)
+dds_temp <- estimateSizeFactors(dds_temp)
+summary(sizeFactors(dds_temp))
+
+vsd <- vst(dds_temp, blind = TRUE)
+vsd
+```
+
+- Mantener genes con conteos nulos o bajos aporta ruido que nos va a dificultar los análisis posteriores por eso se decide ajustar un mínimo de 10 conteos en al menos N muestras, siendo N = 18 que es el grupo experimental más pequeño (Healthy). Tras el filtrado se mantienen 20.238 genes de 57.602 iniciales. [@love2016]
+
+- En RNA-seq el numero de lecturas secuenciadas y la composición de la biblioteca varían entre muestras por lo tanto se opta por normalizar por factores de tamaño (Median-of-Ratios), este método es robusto frente a outliers. [@love2014]
+
+- Frente a la alta heterocedasticidad de los datos se realiza una transformación estabilizadora de la varianza mediante vst con blind= TRUE para que se ignoren las etiquetas de la cohorte. [@anders2010]
+
+**4:**
+
+```{r}
+library(ggplot2)
+library(ggrepel)
+
+# Revisamos las 5 muestras con los sizeFactors más bajos:
+sort(sizeFactors(dds_temp))[1:5]
+
+# Extraemos coordenadas PCA sobre los 500 genes más variables:
+pca_data <- plotPCA(vsd, intgroup = c("cohort", "batch", "gender", "age", "race"), returnData = TRUE)
+percentVar <- round(100 * attr(pca_data, "percentVar"))
+
+# Gráfico PCA por cohorte con etiquetas:
+ggplot(pca_data, aes(x = PC1, y = PC2, color = cohort, label = name)) +
+  geom_point(size = 3, alpha = 0.85) +
+  geom_text_repel(size = 2.8, max.overlaps = 15) +
+  xlab(paste0("PC1: ", percentVar[1], "% varianza")) +
+  ylab(paste0("PC2: ", percentVar[2], "% varianza")) +
+  ggtitle("PCA de las 75 muestras por cohorte") +
+  theme_bw()
+```
+
+- Las 2 primeras componentes explican un 54% de la variabilidad entre los 500 genes más variables(PC1: 44% y PC2: 10%).
+- La primera componente separa claramente las infecciones bacterianas en rojo del grupo COVID19 y el grupo control.
+- Parece que el grupo control se concentra en el cuadrante superior derecho mientras que el grupo COVID19 se distribuye a lo largo de los dos cuadrantes derechos.
+- Se aprecian dos muestras del grupo bacterial (95981 y 94189) desplazadas hacia la frontera con los grupos COVID19 y healthy al igual que algunas muestras en la parte inferior del grupo COVID19 con el mismo comportamiento (DU18-02S0011670 y DU18-02S0011676), sin embargo no se aprecian aisladas de forma evidente por lo que se opta por mantener la muestra en su totalidad (n=75).
+
+```{r}
+# Añadimos hospitalized y time_since_onset a pca_data para explorar el gradiente de COVID19:
+pca_data$hospitalized <- colData(vsd)$hospitalized
+pca_data$time_since_onset <- colData(vsd)$time_since_onset
+
+# PCA coloreado por las variables confusoras:
+p_batch <- ggplot(pca_data, aes(PC1, PC2, color = batch, shape = cohort)) +
+  geom_point(size = 3, alpha = 0.85) +
+  labs(title = "PCA por batch",
+       x = paste0("PC1: ", percentVar[1], "%"), y = paste0("PC2: ", percentVar[2], "%")) +
+  theme_bw()
+
+p_gender <- ggplot(pca_data, aes(PC1, PC2, color = gender, shape = cohort)) +
+  geom_point(size = 3, alpha = 0.85) +
+  labs(title = "PCA por sexo",
+       x = paste0("PC1: ", percentVar[1], "%"), y = paste0("PC2: ", percentVar[2], "%")) +
+  theme_bw()
+
+p_age <- ggplot(pca_data, aes(PC1, PC2, color = age, shape = cohort)) +
+  geom_point(size = 3, alpha = 0.85) +
+  scale_color_viridis_c() +
+  labs(title = "PCA por edad",
+       x = paste0("PC1: ", percentVar[1], "%"), y = paste0("PC2: ", percentVar[2], "%")) +
+  theme_bw()
+
+p_race <- ggplot(pca_data, aes(PC1, PC2, color = race, shape = cohort)) +
+  geom_point(size = 3, alpha = 0.85) +
+  labs(title = "PCA por etnia",
+       x = paste0("PC1: ", percentVar[1], "%"), y = paste0("PC2: ", percentVar[2], "%")) +
+  theme_bw()
+
+# Mostramos los 4 gráficos:
+print(p_batch)
+print(p_gender)
+print(p_age)
+print(p_race)
+
+# Comprobación del balanceo de variables entre grupos:
+cat("\n--- Tabla Cohort vs Batch ---\n")
+print(table(meta_75$cohort, meta_75$batch))
+print(fisher.test(table(meta_75$cohort, meta_75$batch)))
+
+cat("\n--- Tabla Cohort vs Gender ---\n")
+print(table(meta_75$cohort, meta_75$gender))
+print(chisq.test(table(meta_75$cohort, meta_75$gender)))
+
+cat("\n--- Tabla Cohort vs Race ---\n")
+print(table(meta_75$cohort, meta_75$race))
+print(fisher.test(table(meta_75$cohort, meta_75$race), simulate.p.value = TRUE))
+
+cat("\n--- Edad por Cohorte ---\n")
+print(tapply(meta_75$age, meta_75$cohort, summary))
+print(kruskal.test(age ~ cohort, data = meta_75))
+```
+
+*Batch:* - Se observan los dos lotes repartidos entre los 3 grupos.
+
+*Sexo:* - No parece haber ningún patrón que separe hombres y mujeres.
+
+*Edad:* - Tanto el test como la observación nos muestran que hay una diferencia entre las medianas de los 3 grupos, con un p-valor de 8.66e-11 (\<0.05). - El grupo sano tiene una mediana de 18 años, el grupo COVID19 tiene una mediana de 43 años y el grupo bacterial tiene una mediana de 64 años. Esto significa que si comparamos los grupos sin tener en cuenta la variable age podríamos ver diferencias atribuibles a la diferencia en la edad.
+
+*Etnia:* - Parece que la distribución de los grupos también difiere en este caso, tenemos un p-valor = 0.0004998 (\<0.05). - Mientras que en bacterial predomina el grupo Black/African American en el grupo healthy y COVID19 predominan White y Asian. - Al estar la etnia desbalanceada es otra candidata a incluir en el análisis como confusora ya que podemos asociarla a diferencias basales en la expresión génica.
+
+**5:**
+
+```{r}
+set.seed(myseed)
+sample(c("edgeR", "voom+limma", "DESeq2"), size = 1)
+
+# Aseguramos que 'healthy' sea el nivel de referencia en la cohorte:
+colData(se_75_filt)$cohort <- relevel(factor(colData(se_75_filt)$cohort), ref = "healthy")
+
+# Revisamos niveles y tipos de las variables del modelo:
+colData(se_75_filt)$batch <- factor(colData(se_75_filt)$batch)
+colData(se_75_filt)$race <- droplevels(factor(colData(se_75_filt)$race))
+colData(se_75_filt)$age <- as.numeric(colData(se_75_filt)$age)
+
+# Centramos 'age' directamente dentro de colData para mejorar la estabilidad del modelo:
+colData(se_75_filt)$age_cent <- as.numeric(
+  scale(colData(se_75_filt)$age, center = TRUE, scale = FALSE)
+)
+
+# Definimos la matriz de diseño incluyendo confusoras y la variable de interés:
+design_formula <- ~ batch + age_cent + race + cohort
+dds <- DESeqDataSet(se_75_filt, design = design_formula)
+
+# Comprobamos el rango completo de la matriz del modelo:
+mm <- model.matrix(design_formula, data = as.data.frame(colData(dds)))
+qr(mm)$rank == ncol(mm)
+
+# Ajustamos el modelo con DESeq2:
+dds <- DESeq(dds)
+resultsNames(dds)
+
+# Definimos umbrales estadísticos (FDR) y biológicos (log2FC):
+fdr_cutoff <- 0.05
+lfc_cutoff <- 1.0
+
+# Contraste 1: Bacterial vs healthy
+res_bact_vs_healthy <- results(
+  dds,
+  contrast = c("cohort", "Bacterial", "healthy"),
+  alpha = fdr_cutoff
+)
+
+# Contraste 2: COVID19 vs healthy
+res_covid_vs_healthy <- results(
+  dds,
+  contrast = c("cohort", "COVID19", "healthy"),
+  alpha = fdr_cutoff
+)
+
+# Resumen general:
+summary(res_bact_vs_healthy)
+summary(res_covid_vs_healthy)
+
+# Filtrado conjunto por FDR y umbral de log2FC:
+deg_bact <- subset(
+  as.data.frame(res_bact_vs_healthy),
+  !is.na(padj) & padj < fdr_cutoff & abs(log2FoldChange) >= lfc_cutoff
+)
+deg_covid <- subset(
+  as.data.frame(res_covid_vs_healthy),
+  !is.na(padj) & padj < fdr_cutoff & abs(log2FoldChange) >= lfc_cutoff
+)
+
+cat("DEGs Bacterial vs healthy (FDR <", fdr_cutoff, "y |log2FC| >=", lfc_cutoff, "):", nrow(deg_bact), "\n")
+cat("  - Sobreexpresados (log2FC > 0):", sum(deg_bact$log2FoldChange > 0), "\n")
+cat("  - Infraexpresados (log2FC < 0):", sum(deg_bact$log2FoldChange < 0), "\n")
+
+cat("DEGs COVID19 vs healthy (FDR <", fdr_cutoff, "y |log2FC| >=", lfc_cutoff, "):", nrow(deg_covid), "\n")
+cat("  - Sobreexpresados (log2FC > 0):", sum(deg_covid$log2FoldChange > 0), "\n")
+cat("  - Infraexpresados (log2FC < 0):", sum(deg_covid$log2FoldChange < 0), "\n")
+```
+
+*Bacterial vs. Healthy(padj \< 0.05):*
+
+- 5587 genes con padj \<0.05. 1438 suben y 4149 bajan.
+- 226 outliers.
+- 2730 genes con un conteo muy bajo.
+
+*COVID19 vs. Healthy(padj \< 0.05):* 
+
+- 149 genes con padj \<0.05. 29 suben y 120 bajan. 
+- 226 outliers. 
+- 3116 genes con conteo bajo.
+
+*Bacterial vs. Healthy(FDR \< 0.05 y \|log2FC\| \>= 1):* 
+
+- 4286 genes pasan el corte. 
+- 935 sobreexpresados. 
+- 3351 infraexpresados.
+
+*COVID19 vs. Healthy(FDR \< 0.05 y \|log2FC\| \>= 1):* 
+
+- 127 genes pasan el corte. 
+- 26 sobreexpresados. 
+- 101 infraexpresados.
+
+Podemos intuir que controlando por lote, edad y etnia, la respuesta en la infección bacteriana es mucho mayor que la respuesta frente al COVID19 (4286 vs. 127), en ambos grupos predomina la infraexpresión.
+
+**6:**
+
+```{r}
+library(limma)
+library(edgeR)
+
+# Comparación de contrastes DESeq2:
+deg_bact_ids <- rownames(deg_bact)
+deg_covid_ids <- rownames(deg_covid)
+
+shared_deseq <- intersect(deg_bact_ids, deg_covid_ids)
+only_bact_deseq <- setdiff(deg_bact_ids, deg_covid_ids)
+only_covid_deseq <- setdiff(deg_covid_ids, deg_bact_ids)
+
+# Comprobamos concordancia de signo en los genes compartidos:
+sign_bact <- sign(deg_bact[shared_deseq, "log2FoldChange"])
+sign_covid <- sign(deg_covid[shared_deseq, "log2FoldChange"])
+same_dir_deseq <- sum(sign_bact == sign_covid)
+
+cat("DESeq2: Comparación entre contrastes\n")
+cat("Compartidos (FDR < 0.05 y |log2FC| >= 1):", length(shared_deseq), "\n")
+cat("  - Misma dirección:", same_dir_deseq, "| Dirección opuesta:", length(shared_deseq) - same_dir_deseq, "\n")
+cat("Exclusivos Bacterial vs healthy:", length(only_bact_deseq), "\n")
+cat("Exclusivos COVID19 vs healthy:", length(only_covid_deseq), "\n")
+
+# Segundo método: voom + limma
+counts_mat <- assay(se_75_filt, "counts")
+meta_model <- as.data.frame(colData(se_75_filt))
+meta_model$cohort <- relevel(factor(meta_model$cohort), ref = "healthy")
+meta_model$batch <- factor(meta_model$batch)
+meta_model$race <- factor(make.names(as.character(droplevels(factor(meta_model$race)))))
+
+if (!"age_cent" %in% colnames(meta_model)) {
+  meta_model$age_cent <- as.numeric(scale(as.numeric(meta_model$age), center = TRUE, scale = FALSE))
+}
+
+mm_limma <- model.matrix(~ batch + age_cent + race + cohort, data = meta_model)
+colnames(mm_limma) <- make.names(colnames(mm_limma))
+
+# Normalización TMM (edgeR) + transformación voom + ajuste lineal con limma:
+dge <- DGEList(counts = counts_mat)
+dge <- calcNormFactors(dge, method = "TMM")
+
+v <- voom(dge, mm_limma, plot = FALSE)
+fit <- lmFit(v, mm_limma)
+
+contrast_mat <- makeContrasts(
+  Bact_vs_healthy = cohortBacterial,
+  COVID_vs_healthy = cohortCOVID19,
+  levels = colnames(mm_limma)
+)
+
+fit2 <- contrasts.fit(fit, contrast_mat)
+fit2 <- eBayes(fit2)
+
+tt_bact <- topTable(fit2, coef = "Bact_vs_healthy", number = Inf, sort.by = "none")
+tt_covid <- topTable(fit2, coef = "COVID_vs_healthy", number = Inf, sort.by = "none")
+
+deg_bact_limma <- rownames(subset(tt_bact, adj.P.Val < fdr_cutoff & abs(logFC) >= lfc_cutoff))
+deg_covid_limma <- rownames(subset(tt_covid, adj.P.Val < fdr_cutoff & abs(logFC) >= lfc_cutoff))
+
+cat("\nvoom + limma (FDR <", fdr_cutoff, "y |log2FC| >=", lfc_cutoff, "):\n")
+cat("Bacterial vs healthy:", length(deg_bact_limma), "\n")
+cat("COVID19 vs healthy:", length(deg_covid_limma), "\n")
+
+# Comparación entre los dos métodos:
+cat("\nSolapación entre DESeq2 y voom+limma\n")
+cat("Bacterial vs healthy -> DESeq2:", length(deg_bact_ids),
+    "| limma:", length(deg_bact_limma),
+    "| Solapados:", length(intersect(deg_bact_ids, deg_bact_limma)), "\n")
+cat("COVID19 vs healthy -> DESeq2:", length(deg_covid_ids),
+    "| limma:", length(deg_covid_limma),
+    "| Solapados:", length(intersect(deg_covid_ids, deg_covid_limma)), "\n")
+
+# Correlación de log2FC en los 20.238 genes:
+res_bact_df <- as.data.frame(res_bact_vs_healthy)[rownames(tt_bact), ]
+res_covid_df <- as.data.frame(res_covid_vs_healthy)[rownames(tt_covid), ]
+cat("Correlación log2FC Bacterial vs healthy:", round(cor(res_bact_df$log2FoldChange, tt_bact$logFC, use = "complete.obs"), 4), "\n")
+cat("Correlación log2FC COVID19 vs healthy:", round(cor(res_covid_df$log2FoldChange, tt_covid$logFC, use = "complete.obs"), 4), "\n")
+```
+
+*Comparación entre contrastes:*
+
+- 56 genes compartidos en los dos contrastes.
+  - 54 n la misma dirección y 2 en la opuesta.
+- 4230 genes exclusivos de Bacterial vs. Healthy frente a 71 de COVID19 vs. Healthy.
+
+*Método vomm + limma:*
+
+- Bacterial vs. Healthy: 3584 DEG's frente a 4286 en DESeq2.
+- COVID19 vs. Healthy: 85 DEG's frente a 127 en DESeq2.
+
+El método vomm + limma por su naturaleza tiende a ser más conservador con tamaños muestrales moderados pero el patrón general se mantiene en ambos métodos.
+
+*Solapación entre ambos métodos:*
+
+- Bacterial vs. Healthy: 2894 DEG's solapan de 4286 y 3584.
+- COVID19 vs. Healthy: 46 solapan de 127 y 85.
+- Correlaciones de log2FC: 0.9164 en Bacterial vs. Healthy y 0.8318 en COVID19 vs. Healthy.
+
+**7:**
+
+```{r}
+library(org.Hs.eg.db)
+library(limma)
+
+# Extraemos los genes sobreexpresados en COVID19 vs healthy:
+up_covid_df <- subset(
+  as.data.frame(res_covid_vs_healthy),
+  !is.na(padj) & padj < fdr_cutoff & log2FoldChange >= lfc_cutoff
+)
+up_covid_df <- up_covid_df[order(up_covid_df$padj, -up_covid_df$log2FoldChange), ]
+
+# Añadimos anotación génica (símbolo y biotipo) desde rowData del objeto filtrado:
+ann_df <- as.data.frame(rowData(se_75_filt))
+up_covid_annot <- cbind(
+  ensembl_id = rownames(up_covid_df),
+  gene_name = ann_df[rownames(up_covid_df), "gene_name"],
+  gene_biotype = ann_df[rownames(up_covid_df), "gene_biotype"],
+  up_covid_df[, c("baseMean", "log2FoldChange", "lfcSE", "pvalue", "padj")]
+)
+print(up_covid_annot)
+
+# Mapeamos identificadores Ensembl a ENTREZID para:
+entrez_map <- AnnotationDbi::select(
+  org.Hs.eg.db,
+  keys = rownames(se_75_filt),
+  keytype = "ENSEMBL",
+  columns = "ENTREZID"
+)
+
+up_entrez <- unique(na.omit(entrez_map$ENTREZID[entrez_map$ENSEMBL %in% rownames(up_covid_df)]))
+univ_entrez <- unique(na.omit(entrez_map$ENTREZID))
+
+cat("Genes sobreexpresados mapeados a ENTREZID:", length(up_entrez), "de", nrow(up_covid_df), "\n")
+cat("Universo de genes mapeado a ENTREZID:", length(univ_entrez), "de", nrow(se_75_filt), "\n")
+
+# Análisis de sobrerrepresentación (ORA) en Gene Ontology - Biological Process (BP):
+go_res <- limma::goana(
+  de = up_entrez,
+  universe = univ_entrez,
+  species = "Hs"
+)
+
+go_bp <- subset(go_res, Ont == "BP")
+go_bp$FDR <- p.adjust(go_bp$P.DE, method = "BH")
+go_bp <- go_bp[order(go_bp$FDR, go_bp$P.DE), ]
+
+# Mostramos los primeros 15 procesos biológicos:
+print(head(go_bp[, c("Term", "N", "DE", "P.DE", "FDR")], 15))
+```
+
+*Tabla de genes sobreexpresados:*
+
+- Vemos dos grandes grupos:
+  - Genes de immunoglobulinas (IG_V_gene y IG_C_gene): Muestran activación de respuesta immunitaria humoral y la producción de anticuerpos frente SARS-CoV-2.
+- Genes de ciclo y proliferación/división celular (protein_coding): Muestra expansión celular immunitaria frente a la infección aguda del SARS-CoV-2.
+
+*Mapeo a ENTREZID y universo de referencia:*
+
+- 16.692 de los 20.238 genes filtrados en el punto 3 tienen correspondencia con ENTREZID.
+
+*ORA en Gene Ontology - BP:*
+
+- Aparecen enriquecimientos muy significativos en dos grupos:
+  - Ciclo celular y división mitotica.
+  - Respuesta immunitaria adaptativa.
+
+**Figuras:**
+```{r}
+library(ggplot2)
+library(patchwork)
+
+# Tema común:
+tema_pca <- theme_bw(base_size = 10) +
+  theme(
+    plot.title = element_text(face = "bold", size = 10),
+    legend.title = element_text(face = "bold", size = 8.5),
+    legend.text = element_text(size = 8),
+    legend.key.size = unit(0.4, "cm")
+  )
+
+ejes_pca <- labs(
+  x = paste0("PC1 (", percentVar[1], "%)"),
+  y = paste0("PC2 (", percentVar[2], "%)"),
+  shape = "Cohorte"
+)
+
+p_batch <- ggplot(pca_data, aes(PC1, PC2, color = batch, shape = cohort)) +
+  geom_point(size = 2.3, alpha = 0.85) +
+  labs(title = "Batch", color = "Lote") + ejes_pca + tema_pca
+
+p_gender <- ggplot(pca_data, aes(PC1, PC2, color = gender, shape = cohort)) +
+  geom_point(size = 2.3, alpha = 0.85) +
+  labs(title = "Sexo", color = "Sexo") + ejes_pca + tema_pca
+
+p_age <- ggplot(pca_data, aes(PC1, PC2, color = age, shape = cohort)) +
+  geom_point(size = 2.3, alpha = 0.85) +
+  scale_color_viridis_c() +
+  labs(title = "Edad", color = "Edad (años)") + ejes_pca + tema_pca
+
+p_race <- ggplot(pca_data, aes(PC1, PC2, color = race, shape = cohort)) +
+  geom_point(size = 2.3, alpha = 0.85) +
+  scale_color_discrete(labels = c(
+    "Asian" = "Asian",
+    "Black/African American" = "Black / African Am.",
+    "Native Hawaiian/Pacific Islander" = "Native Haw. / Pac. Isl.",
+    "Other/More than one race" = "Other / >1 race",
+    "Unknown/Not reported" = "Unknown",
+    "White" = "White"
+  )) +
+  labs(title = "Etnia", color = "Etnia") + ejes_pca + tema_pca
+
+# Montaje 2x2:
+fig2 <- ((p_batch | p_gender) / (p_age | p_race)) +
+  plot_layout(guides = "collect") +
+  plot_annotation(tag_levels = "A")
+
+# Guardar:
+ggsave("Figura2_PCA_covariables.png", plot = fig2, width = 10.5, height = 7, dpi = 300)
+```
+
+```{r}
+library(ggplot2)
+library(ggrepel)
+
+# Etiquetamos:
+muestras_destacadas <- c("95981", "94189", "94478", "DU18-02S0011670", "DU18-02S0011676")
+pca_data$label_plot <- ifelse(pca_data$name %in% muestras_destacadas, as.character(pca_data$name), "")
+
+fig1 <- ggplot(pca_data, aes(x = PC1, y = PC2, color = cohort, label = label_plot)) +
+  geom_point(size = 2.8, alpha = 0.85) +
+  geom_text_repel(
+    size = 3,
+    box.padding = 0.4,
+    point.padding = 0.25,
+    min.segment.length = 0,
+    show.legend = FALSE,
+    seed = myseed
+  ) +
+  labs(
+    title = "PCA de las 75 muestras por cohorte",
+    x = paste0("PC1 (", percentVar[1], "% varianza)"),
+    y = paste0("PC2 (", percentVar[2], "% varianza)"),
+    color = "Cohorte"
+  ) +
+  theme_bw(base_size = 10) +
+  theme(
+    plot.title = element_text(face = "bold", size = 11),
+    legend.title = element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+# Guardar:
+ggsave("Figura1_PCA_cohorte.png", plot = fig1, width = 7, height = 4.2, dpi = 300)
+```
+
+```{r}
+sessionInfo()
+```

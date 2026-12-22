@@ -1,0 +1,21 @@
+# Datos descargados de GEO / matrices pesadas
+GSE161731/
+*.RData
+*.rds
+*.rda
+*.csv.gz
+
+# Temporales de R Markdown / knitr / LaTeX
+*_files/
+*_cache/
+*.log
+*.aux
+*.toc
+*.out
+*.synctex.gz
+.Rproj.user/
+.Rhistory
+
+# Sistema operativo
+.DS_Store
+Thumbs.db

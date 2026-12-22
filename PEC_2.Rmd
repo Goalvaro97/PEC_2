@@ -1,0 +1,165 @@
+---
+title: "Análisis transcriptómico comparativo de la respuesta inmunitaria en sangre periférica frente a COVID-19 e infección bacteriana mediante RNA-seq (GSE161731)"
+subtitle: "PEC 2 — Análisis de Datos Ómicos"
+author: "Álvaro Hidalgo Castillo"
+date: "2026-12-15"
+lang: es
+fontsize: 10pt
+linestretch: 0.95
+geometry: top=1.6cm, bottom=1.6cm, left=1.8cm, right=1.8cm
+output:
+  pdf_document:
+    latex_engine: pdflatex
+bibliography: references.bib
+suppress-bibliography: true
+header-includes:
+  - \usepackage{float}
+  - \usepackage{booktabs}
+  - \usepackage[compact]{titlesec}
+  - \usepackage{titling}
+  - \setlength{\droptitle}{-1.4cm}
+  - \posttitle{\par\end{center}\vspace{-0.8em}}
+  - \setlength{\parskip}{2pt}
+  - \setlength{\intextsep}{6pt plus 2pt minus 2pt}
+  - \setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+  - \addto\captionsspanish{\renewcommand{\tablename}{Tabla}}
+---
+
+## Introducción
+
+La diferenciación temprana entre infecciones respiratorias de etiología viral como la enfermedad por coronavirus 2019 (COVID-19), causada por SARS-CoV-2 y las infecciones bacterianas constituye un desafío clínico relevante debido a la similitud de sus manifestaciones sintomáticas iniciales. A nivel molecular, sin embargo, ambos tipos de patógenos desencadenan programas expresión génica distintos. Distinguir ambos cuadros resulta relevante para optimizar su manejo terapéutico y reducir el uso innecesario de antibióticos.
+
+El estudio de referencia de @mcclain2021 perfiló el transcriptoma de sangre periférica en pacientes con COVID-19, infecciones bacterianas, gripe, otros coronavirus estacionales y controles sanos, demostrando que la respuesta del huésped frente a SARS-CoV-2 presenta rasgos distintivos respecto a otros cuadros respiratorios.
+
+El objetivo de este trabajo es realizar un análisis reproducible de expresión génica diferencial sobre una submuestra de 75 individuos independientes del conjunto GSE161731 pertenecientes a las cohortes Bacterial, COVID19 y healthy. En concreto, se persigue: (1) construir una estructura de datos anotada y preprocesada con rigor metodológico; (2) explorar la estructura multivariante e identificar posibles valores atípicos y variables confusoras; (3) estimar la expresión diferencial en los contrastes Bacterial vs healthy y COVID19 vs healthy mediante DESeq2 ajustando por confusoras; (4) evaluar la robustez de los hallazgos frente a una metodología alternativa (voom + limma); y (5) caracterizar funcionalmente mediante análisis de sobrerrepresentación (ORA) los procesos biológicos asociados a los genes sobreexpresados en COVID-19.
+
+## Datos
+
+Los datos proceden del repositorio Gene Expression Omnibus bajo el identificador GSE161731 [@mcclain2021]. Se descargaron los metadatos clínicos y los archivos suplementarios originales: la matriz de conteos brutos y la tabla maestra de metadatos (GSE161731_counts_key.csv.gz, con 198 muestras y 9 variables: rna_id, subject_id, age, gender, race, cohort, time_since_onset, hospitalized y batch). Se descartaron tres columnas técnicas adicionales presentes en la matriz de conteos que no figuraban en el conjunto oficial de 198 muestras.
+
+Dado que los autores originales alinearon las lecturas con STAR (v2.7.1a) frente al genoma humano de referencia GRCh38 y anotación Ensembl v83, la asignación de coordenadas genómicas se realizó mediante el paquete de Bioconductor EnsDb.Hsapiens.v86 (GRCh38), por ser la versión estándar más próxima que mantiene la indexación por identificadores Ensembl (ENSG). Se intersectaron 57.602 genes comunes(descartando 3073 identificadores sin correspondencia), integrando matriz de conteos, coordenadas genómicas y metadatos en un objeto RangedSummarizedExperiment (57.602 genes x 198 muestras).
+
+En la depuración de metadatos se recodificó el valor censurado "\>89" de la variable age como 90 para su tratamiento numérico, se renombró la categoría "COVID-19" a "COVID19" para evitar conflictos sintácticos y se tipificaron como factores las variables categóricas (cohort, gender, race, batch, hospitalized y time_since_onset). Tras restringir el conjunto a las tres cohortes de interés (Bacterial, COVID19 y healthy), quedaron 120 muestras (se excluyeron 61 de CoV other y 17 de Influenza) correspondientes a 89 individuos únicos. Dado que 14 pacientes de la cohorte COVID19 disponían de mediciones longitudinales repetidas, y con el fin de preservar la independencia de las observaciones y focalizar el análisis en la respuesta aguda inicial, se retuvo una única muestra por individuo siguiendo un criterio cronológico estricto (early \> middle \> late, con desempate alfanumérico por rna_id), obteniendo 89 individuos independientes (Bacterial: 24/ COVID19: 46/ healthy: 19).
+
+A partir de estos 89 individuos se realizó un muestreo aleatorio sin reemplazamiento de 75 muestras mediante semilla reproducible (myseed), dando lugar a la cohorte analítica final: 22 Bacterial, 35 COVID19 y 18 healthy (37 mujeres y 38 hombres; edad entre 18 y 90 años, mediana 38,0 y media 44,37, 66 muestras del lote 1 y 9 del lote 2). Las variables hospitalized y time_since_onset presentaron 40 valores ausentes (NA), correspondientes íntegra y estructuralmente a las cohortes Bacterial y healthy, por lo que no resultaron utilizables como covariables globales en un modelo conjunto para las tres cohortes.
+
+Para reducir el ruido estadístico y la penalización por pruebas múltiples, se aplicó un prefiltrado de baja expresión reteniendo únicamente los genes con al menos 10 conteos en un mínimo de 18 muestras (tamaño del grupo experimental minoritario) [@love2016]. Este filtro conservó 20.238 genes (descartando 37.364 sin señal informativa). Para la exploración no supervisada se estimaron factores de tamaño mediante el método median-of-ratios (rango: 0,1828–1,5936; mediana: 1,0763; media: 1,0471) [@love2014] y se aplicó una transformación estabilizadora de la varianza (vst con blind = TRUE bajo diseño \~ 1) para corregir la heterocedasticidad inherente a los conteos de RNA-seq [@anders2010; @love2016].
+
+## Métodos
+
+El análisis exploratorio multivariante se llevó a cabo sobre la matriz transformada mediante vst. Se realizó un análisis de componentes principales (PCA) sobre los 500 genes más variables para evaluar la agrupación global por cohorte, inspeccionar potenciales valores atípicos (prestando especial atención a las muestras con menor factor de tamaño). El equilibrio de estas covariables entre cohortes se contrastó formalmente mediante la prueba de Fisher (batch y race, esta última con simulación Monte Carlo), la prueba $\chi^2$ de Pearson (gender) y la prueba no paramétrica de Kruskal-Wallis (age).
+
+El análisis principal de expresión diferencial se ejecutó con DESeq2[@love2014] seleccionado aleatoriamente mediante la semilla myseed. Sobre los 20.238 genes prefiltrados en conteos brutos se ajustó un modelo lineal generalizado binomial negativo con la fórmula:
+
+Para evaluar la robustez, el mismo diseño experimental y los mismos umbrales de significación se replicaron con voom + limma [@law2014; @ritchie2015]. En este flujo se normalizaron las bibliotecas mediante el método TMM con edgeR [@robinson2010a]. La concordancia entre DESeq2 y voom + limma se cuantificó mediante el solapamiento de DEGs y la correlación de Pearson de los $\log_2\text{FC}$ en los 20.238 genes. $$\sim \text{batch} + \text{age\_cent} + \text{race} + \text{cohort}$$ Finalmente, para interpretar biológicamente los genes sobreexpresados en COVID19 vs healthy detectados por DESeq2 (padj \< 0,05 y log2FoldChange \>= 1,0), se realizó un análisis de sobrerrepresentación (ORA) en la ontología Gene Ontology — Biological Process (GO BP) mediante limma::goana()[@ritchie2015]. Los identificadores Ensembl se mapearon a ENTREZID utilizando org.Hs.eg.db, empleando como universo de referencia el conjunto de genes expresados tras el prefiltrado que dispusieron de equivalencia válida en ENTREZID (16.692 de los 20.238 genes) y ajustando los p-valores resultantes por Benjamini-Hochberg (FDR).
+
+## Resultados
+
+### Exploración multivariante y detección de variables confusoras
+
+El análisis de componentes principales sobre los 500 genes más variables transformados con vst capturó el 54% de la varianza en sus dos primeras dimensiones (PC1: 44%; PC2: 10%) (Figura 1). El eje PC1 separó de manera clara a los pacientes con infección bacteriana (Bacterial) del bloque formado por COVID19 y healthy, mientras que las muestras de COVID19 mostraron una mayor dispersión a lo largo de PC2 y un solapamiento parcial con los controles sanos. Aunque dos muestras bacterianas (95981 y 94189) y algunas muestras de COVID-19 (DU18-02S0011670 y DU18-02S0011676) se situaron en zonas fronterizas, ninguna apareció aislada como valor atípico extremo, por lo que se conservaron las 75 muestras completas.
+
+```{r fig1, echo=FALSE, fig.align='center', fig.pos='H', out.width='60%', fig.cap="PCA sobre los 500 genes más variables transformados mediante vst ($n = 75$), coloreado por cohorte clínica."}
+knitr::include_graphics("Figura1_PCA_cohorte.png")
+```
+
+La inspección de covariables reveló un marcado desbalanceo entre cohortes para la edad (Kruskal-Wallis: $\chi^2 = 46{,}34$, $p = 8{,}66 \times 10^{-11}$), con medianas crecientes desde healthy (18 años) pasando por COVID19 (43 años) hasta Bacterial (64 años), acompañado de un gradiente visual sobre el espacio PCA (Figura 2C). La etnia (race) mostró igualmente una distribución heterogénea entre cohortes (prueba exacta de Fisher simulada: $p = 5{,}00 \times 10^{-4}$), con predominio de Black/African American en Bacterial y de White y Asian en COVID19 y healthy (Figura 2D). Por el contrario, batch y gender no exhibieron un patrón dominante aislado, aunque batch se incorporó en el modelado por control técnico estándar en RNA-seq.
+
+```{r fig2, echo=FALSE, fig.align='center', fig.pos='H', out.width='60%', fig.cap="Proyección del  PCA: (A) lote de secuenciación (batch), (B) sexo (gender), (C) edad (age) y (D) etnia (race). La forma de los puntos indica la cohorte clínica."}
+knitr::include_graphics("Figura2_PCA_covariables.png")
+```
+
+### Expresión génica diferencial (DESeq2) y comparación entre contrastes
+
+Al ajustar el modelo con DESeq2 sobre los 20.238 genes filtrados, se detectaron 5.587 genes con $\text{padj} < 0{,}05$ en Bacterial vs healthy (1.438 al alza y 4.149 a la baja) y 149 genes en COVID19 vs healthy (29 al alza y 120 a la baja). Al aplicar conjuntamente el umbral de magnitud biológica ($\vert{}\log_2\text{FC}\vert{} \ge 1{,}0$), la respuesta transcriptómica en Bacterial vs healthy alcanzó 4.286 DEGs (935 sobreexpresados y 3.351 infraexpresados), mientras que COVID19 vs healthy arrojó 127 DEGs (26 sobreexpresados y 101 infraexpresados) (Tabla 1). En ambos contrastes predominó la infraexpresión génica respecto a los controles sanos, si bien la magnitud global de cambio de muy superior en las infecciones bacterianas.
+
+La comparación directa entre ambos contrastes en DESeq2 identificó 56 genes compartidos (54 regulados en la misma dirección y únicamente 2 en dirección opuesta), frente a 4.230 DEGs exclusivos de Bacterial vs healthy y 71 exclusivos de COVID19 vs healthy, lo que evidencia una firma transcripcional diferenciada entre ambos tipos de infección incluso tras descontar el efecto de la edad, la etnia y el lote.
+
+### Validación cruzada con voom + limma
+
+Al replicar exactamente el mismo diseño experimental y los mismos criterios de significación con voom + limma (normalización TMM), se obtuvieron 3.584 DEGs en Bacterial vs healthy y 85 DEGs en COVID19 vs healthy (Tabla 1). Aunque voom + limma mostró un comportamiento más conservador que DESeq2, la concordancia global entre ambas aproximaciones fue elevada: solaparon 2.894 DEGs en Bacterial vs healthy (80,7% de los detectados por limma y 67,5% de los de DESeq2) y 46 DEGs en COVID19 vs healthy (54,1% de los de limma y 36,2% de los de DESeq2). Además, la correlación de Pearson de los $\log_2\text{FC}$ a lo largo de los 20.238 genes evaluados alcanzó $r = 0{,}9164$ en Bacterial vs healthy y $r = 0{,}8318$ en COVID19 vs healthy, confirmando que la dirección y la magnitud relativa de los cambios son consistentes entre metodologías.
+
+```{r tabla1, echo=FALSE}
+t1 <- data.frame(
+  Contraste = c("Bacterial vs healthy", "COVID19 vs healthy"),
+  DESeq2 = c("4.286 (935 / 3.351)", "127 (26 / 101)"),
+  Limma = c("3.584", "85"),
+  Solapados = c("2.894", "46"),
+  Correlacion = c("0,9164", "0,8318")
+)
+knitr::kable(
+  t1,
+  booktabs = TRUE,
+  align = c("l", "c", "c", "c", "c"),
+  col.names = c("Contraste (vs. healthy)", "DEGs DESeq2 (Up / Down)", "DEGs voom+limma", "Solapados", "r (log2FC)"),
+  caption = "Resumen de genes diferencialmente expresados (DEGs) obtenidos con DESeq2 y voom + limma ."
+)
+```
+
+### Análisis de sobrerrepresentación funcional (ORA) en COVID19 vs healthy
+
+Los 26 genes sobreexpresados en COVID19 vs healthy (DESeq2, $\text{padj} < 0{,}05$ y $\log_2\text{FC} \ge 1{,}0$) se mapearon en su totalidad (26/26) a identificadores ENTREZID, frente a un universo de referencia de 16.692 genes mapeados de los 20.238 filtrados. Su anotación génica reveló una división funcional en dos grupos: 11 genes de inmunoglobulinas (10 segmentos variables IG_V_gene, como IGHV1-24, IGLV1-51, IGHV3-15, IGHV4-59, IGKV6-21, y la cadena constante IGHG1) y 15 genes codificantes de proteínas ligados al ciclo celular y la mitosis (BIRC5, DEPDC1B, TPX2, TYMS, SPC24, PKMYT1, CCNB2, TK1, CCNB1, RRM2, MYBL2, CDT1, RAD51, MKI67 y BUB1).
+
+```{r tabla2, echo=FALSE}
+t2 <- data.frame(
+  ID = c("GO:0000280", "GO:1903047", "GO:0048285", "GO:0000278", "GO:0140014", "GO:0002250"),
+  Termino = c("nuclear division", "mitotic cell cycle process", "organelle fission",
+              "mitotic cell cycle", "mitotic nuclear division", "adaptive immune response"),
+  N = c("380", "698", "426", "816", "259", "660"),
+  DE = c("11", "13", "11", "13", "9", "11"),
+  Pval = c("4,19e-12", "6,74e-12", "1,44e-11", "4,77e-11", "1,13e-10", "1,53e-09"),
+  FDR = c("4,76e-08", "4,76e-08", "6,78e-08", "1,69e-07", "3,18e-07", "3,60e-06")
+)
+knitr::kable(
+  t2,
+  booktabs = TRUE,
+  align = c("l", "l", "c", "c", "c", "c"),
+  col.names = c("ID GO", "Término biológico (GO BP)", "N", "DE", "p-valor", "FDR (BH)"),
+  caption = "Principales procesos biológicos (GO BP) sobrerrepresentados en los 26 genes sobreexpresados en COVID19 vs healthy."
+)
+```
+
+## Discusión
+
+Los resultados obtenidos confirman que la sangre periférica refleja respuestas transcripcionales cuantitativa y cualitativamente distintas frente a las infecciones bacterianas y al SARS-CoV-2. La enorme diferencia en el número de genes alterados (4.286 DEGs en Bacterial vs healthy frente a 127 en COVID19 vs healthy) coincide con lo observado en el PCA y es coherente con los hallazgos de [@mcclain2021], quienes describieron una respuesta inmunitaria sistémica mucho más intensa en neumonía bacteriana frente a una firma periférica más acotada y modulada en COVID-19.
+
+Desde el punto de vista biologico la coexpresión en COVID19 de genes de immunoglobulinas junto con reguladores delciclo celular y la mitosis es consistente con la rapida expansión proliferativa de plasmablastos circundantes descrita como distintivo de la infección por SARS-CoV-2 tanto en [@mcclain2021] como en otros estudios independientes [@bernardes2020; @wilk2020].
+
+Asimismo, aunque voom + limma resultó más conservador que DESeq2, la elevada correlación indica que el menor solapamiento puntual de DEGs en COVID19 responde a los efectos del umbral y no a discrepancias en la dirección biológica de la señal.
+
+Entre las principales limitaciones del estudio destacan: (1) el tamaño muestral reducido ($n = 75$) y el fuerte desbalanceo demográfico de base, que reduce la potencia estadística tras ajustar múltiples covariables categóricas,(2) la pérdida de 3.073 identificadores al cruzar Ensembl v83 con EnsDb.Hsapiens.v86 y de 3.546 genes adicionales al mapear a ENTREZID para el ORA,(3) la imposibilidad de incluir time_since_onset y hospitalized en el modelo global por sus NA's estructurales. 
+
+Como mejoras metodológicas se propone: (i) realizar un subanálisis específico en la cohorte *COVID19* incorporando tiempo desde el inicio de síntomas, hospitalización y modelos mixtos con las medidas repetidas disponibles.
+
+## Conclusiones
+
+La exploración demostró que edad y etnia están fuertemente desbalanceadas en las cohortes de GSE161731, hecho que estructura la variabilidad global del PCA por lo que su inclusión en la matriz de diseño resulta indispensable para aislar el efecto real de la infección.
+
+La infección bacteriana induce una perturbación transcriptómica masiva mayoritariamente especifica y un patrón replicado de manera consistente con voom + limma con altas correlaciones entre ambos métodos $\log_2\text{FC}$ ($r = 0{,}9164$ y $r = 0{,}8318$).
+
+Los 26 genes sobrexpresados en COVID19 vs healthy convergen en la activación de immunoglobulinas y genes de ciclo celular / división mitótica, generando un enriquecimiento en la división nuclear($\text{FDR} = 4{,}76 \times 10^{-8}$) y la respuesta immunitaria adaptativa($\text{FDR} = 3{,}60 \times 10$
+
+## Uso IA
+
+En la elaboración de este trabajo se utilizó Gemini como herramienta de apoyo metodológico, depuración de código en R/Bioconductor y revisión de redacción. En concreto, se empleó para resolver incidencias técnicas en la ejecución de paquetes y matrices de diseño (centrado de age_cent en colData), contrastar criterios de preprocesado y estructurar la redacción científica del informe.
+
+## Referencias
+
+- **Anders, S., y Huber, W. (2010).** Differential expression analysis for sequence count data. *Genome Biology*, 11(10), R106. <https://doi.org/10.1186/gb-2010-11-10-r106>\
+  *Relevancia:* Justifica el uso de la transformación estabilizadora de la varianza (`vst`) aplicada antes del análisis PCA.
+- **Bernardes, J. P., Mishra, N., Tran, F., et al. (2020).** Longitudinal multi-omics analyses identify responses of megakaryocytes, erythroid cells, and plasmablasts as hallmarks of severe COVID-19. *Immunity*, 53(6), 1296–1314.e9. <https://doi.org/10.1016/j.immuni.2020.11.017>\
+  *Relevancia:* Respalda la interpretación biológica del ORA al vincular la sobreexpresión periférica de genes de ciclo celular e inmunoglobulinas en COVID-19 con la expansión de plasmablastos.
+- **Law, C. W., Chen, Y., Shi, W., y Smyth, G. K. (2014).** voom: precision weights unlock linear model analysis tools for RNA-seq read counts. *Genome Biology*, 15(2), R29. <https://doi.org/10.1186/gb-2014-15-2-r29>\
+  *Relevancia:* Sustenta el método alternativo `voom + limma` empleado para validar la robustez de los DEGs frente a `DESeq2`.
+- **Love, M. I., Anders, S., Kim, V., y Huber, W. (2016).** RNA-Seq workflow: gene-level exploratory analysis and differential expression. *F1000Research*, 4, 1070. <https://doi.org/10.12688/f1000research.7035.2>\
+  *Relevancia:* Guía de Bioconductor utilizada para definir el prefiltrado de baja expresión ($\ge 10$ conteos en el tamaño del grupo minoritario) y el uso de `vst` con `blind = TRUE`.
+- **Love, M. I., Huber, W., y Anders, S. (2014).** Moderated estimation of fold change and dispersion for RNA-seq data with DESeq2. *Genome Biology*, 15(12), 550. <https://doi.org/10.1186/s13059-014-0550-8>\
+  *Relevancia:* Referencia metodológica principal de la normalización *median-of-ratios* y del modelado binomial negativo con `DESeq2`.
+- **McClain, M. T., Constantine, F. J., Henao, R., et al. (2021).** Dysregulated transcriptional responses to SARS-CoV-2 in the periphery. *Nature Communications*, 12(1), 1079. <https://doi.org/10.1038/s41467-021-21289-y>\
+  *Relevancia:* Estudio original generador del conjunto GSE161731 que sirve de marco clínico y biológico para contrastar la firma periférica de COVID-19 frente a infecciones bacterianas.
+- **Ritchie, M. E., Phipson, B., Wu, D., et al. (2015).** limma powers differential expression analyses for RNA-sequencing and microarray studies. *Nucleic Acids Research*, 43(7), e47. <https://doi.org/10.1093/nar/gkv007>\
+  *Relevancia:* Marco estadístico de modelos lineales con moderación bayesiana empírica (`limma`) y de la prueba de sobrerrepresentación en Gene Ontology (`goana()`).
+- **Robinson, M. D., y Oshlack, A. (2010).** A scaling normalization method for differential expression analysis of RNA-seq data. *Genome Biology*, 11(3), R25. <https://doi.org/10.1186/gb-2010-11-3-r25>\
+  *Relevancia:* Justifica el cálculo de factores de escala mediante el método TMM en `edgeR` aplicado previamente a la transformación `voom`.
+- **Wilk, A. J., Rustagi, A., Zhao, N. Q., et al. (2020).** A single-cell atlas of the peripheral immune response in patients with severe COVID-19. *Nature Medicine*, 26(7), 1070–1076. <https://doi.org/10.1038/s41591-020-0944-y>\
+  *Relevancia:* Confirma en datos independientes de sangre periférica la expansión de una población proliferativa de plasmablastos en pacientes con COVID-19 frente a controles sanos.
